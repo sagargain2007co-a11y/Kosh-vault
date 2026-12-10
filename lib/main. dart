@@ -1,0 +1,796 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:encrypt/encrypt.dart' as enc;
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+  ));
+  runApp(const KoshVaultApp());
+}
+
+class VaultItem {
+  final String id;
+  final String name;
+  final String category;
+  final int sizeBytes;
+  final String dateStr;
+  final String encPath;
+  bool isFavorite;
+  bool isTrashed;
+  String? noteContent;
+
+  VaultItem({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.sizeBytes,
+    required this.dateStr,
+    required this.encPath,
+    this.isFavorite = false,
+    this.isTrashed = false,
+    this.noteContent,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'category': category,
+        'sizeBytes': sizeBytes,
+        'dateStr': dateStr,
+        'encPath': encPath,
+        'isFavorite': isFavorite,
+        'isTrashed': isTrashed,
+        'noteContent': noteContent,
+      };
+
+  factory VaultItem.fromJson(Map<String, dynamic> j) => VaultItem(
+        id: j['id'],
+        name: j['name'],
+        category: j['category'],
+        sizeBytes: j['sizeBytes'] ?? 0,
+        dateStr: j['dateStr'] ?? '',
+        encPath: j['encPath'] ?? '',
+        isFavorite: j['isFavorite'] ?? false,
+        isTrashed: j['isTrashed'] ?? false,
+        noteContent: j['noteContent'],
+      );
+}
+
+class KoshVaultApp extends StatelessWidget {
+  const KoshVaultApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Kosh — Personal Vault',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF070A12),
+        colorScheme: const ColorScheme.dark(
+          primary: Color(0xFF3B82F6),
+          secondary: Color(0xFF06B6D4),
+          surface: Color(0xFF111827),
+        ),
+        useMaterial3: true,
+      ),
+      home: const LockScreen(),
+    );
+  }
+}
+
+class LockScreen extends StatefulWidget {
+  const LockScreen({super.key});
+
+  @override
+  State<LockScreen> createState() => _LockScreenState();
+}
+
+class _LockScreenState extends State<LockScreen> {
+  final LocalAuthentication _auth = LocalAuthentication();
+  String _pin = '';
+  String _savedPin = '1234';
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPinAndTryBiometric();
+  }
+
+  Future<void> _loadPinAndTryBiometric() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _savedPin = prefs.getString('kosh_pin') ?? '1234';
+    });
+    _authenticateBiometric();
+  }
+
+  Future<void> _authenticateBiometric() async {
+    try {
+      final canCheck = await _auth.canCheckBiometrics;
+      final isSupported = await _auth.isDeviceSupported();
+      if (canCheck || isSupported) {
+        final ok = await _auth.authenticate(
+          localizedReason: 'Unlock Kosh Personal Vault',
+          options: const AuthenticationOptions(
+            biometricOnly: false,
+            stickyAuth: true,
+          ),
+        );
+        if (ok && mounted) {
+          _openHome();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _onDigit(String d) {
+    if (_pin.length >= 4) return;
+    setState(() {
+      _error = '';
+      _pin += d;
+    });
+    if (_pin.length == 4) {
+      if (_pin == _savedPin) {
+        _openHome();
+      } else {
+        setState(() {
+          _error = 'ভুল PIN! আবার চেষ্টা করুন';
+          _pin = '';
+        });
+      }
+    }
+  }
+
+  void _onBackspace() {
+    if (_pin.isNotEmpty) {
+      setState(() {
+        _pin = _pin.substring(0, _pin.length - 1);
+        _error = '';
+      });
+    }
+  }
+
+  void _openHome() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const VaultHomeScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            center: Alignment(0, -0.4),
+            radius: 1.1,
+            colors: [Color(0xFF172554), Color(0xFF070A12)],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF2563EB), Color(0xFF06B6D4)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF3B82F6).withOpacity(0.35),
+                      blurRadius: 24,
+                    ),
+                  ],
+                ),
+                child: const Icon(Icons.shield_rounded, size: 38, color: Colors.white),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'KOSH VAULT',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: 1.5),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'AES-256 Encrypted • Your Private Space',
+                style: TextStyle(fontSize: 12, color: Colors.white60),
+              ),
+              const SizedBox(height: 28),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(4, (i) {
+                  final filled = i < _pin.length;
+                  return Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 10),
+                    width: 15,
+                    height: 15,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: filled ? const Color(0xFF3B82F6) : Colors.transparent,
+                      border: Border.all(
+                        color: filled ? const Color(0xFF3B82F6) : Colors.white38,
+                        width: 2,
+                      ),
+                    ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _error.isEmpty ? 'PIN দিন অথবা Biometric ব্যবহার করুন (Default: 1234)' : _error,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _error.isEmpty ? Colors.white54 : Colors.redAccent,
+                ),
+              ),
+              const SizedBox(height: 28),
+              ..._buildKeypad(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildKeypad() {
+    final rows = [
+      ['1', '2', '3'],
+      ['4', '5', '6'],
+      ['7', '8', '9'],
+      ['bio', '0', 'del'],
+    ];
+    return rows.map((row) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: row.map((key) {
+            Widget child;
+            VoidCallback onTap;
+            if (key == 'bio') {
+              child = const Icon(Icons.fingerprint, color: Color(0xFF38BDF8), size: 28);
+              onTap = _authenticateBiometric;
+            } else if (key == 'del') {
+              child = const Icon(Icons.backspace_outlined, color: Colors.white70, size: 22);
+              onTap = _onBackspace;
+            } else {
+              child = Text(
+                key,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+              );
+              onTap = () => _onDigit(key);
+            }
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: BorderRadius.circular(36),
+                child: Container(
+                  width: 68,
+                  height: 68,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withOpacity(0.05),
+                    border: Border.all(color: Colors.white.withOpacity(0.09)),
+                  ),
+                  child: child,
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      );
+    }).toList();
+  }
+}
+
+class VaultHomeScreen extends StatefulWidget {
+  const VaultHomeScreen({super.key});
+
+  @override
+  State<VaultHomeScreen> createState() => _VaultHomeScreenState();
+}
+
+class _VaultHomeScreenState extends State<VaultHomeScreen> {
+  int _navIndex = 0;
+  String _selectedCategory = 'All';
+  String _searchQuery = '';
+  List<VaultItem> _items = [];
+  late enc.Key _aesKey;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _initVault();
+  }
+
+  Future<void> _initVault() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? keyB64 = prefs.getString('kosh_aes_key');
+    if (keyB64 == null) {
+      final k = enc.Key.fromSecureRandom(32);
+      keyB64 = k.base64;
+      await prefs.setString('kosh_aes_key', keyB64);
+    }
+    _aesKey = enc.Key.fromBase64(keyB64);
+
+    final rawList = prefs.getStringList('kosh_items') ?? [];
+    setState(() {
+      _items = rawList.map((s) => VaultItem.fromJson(jsonDecode(s))).toList();
+      _loading = false;
+    });
+  }
+
+  Future<void> _saveItems() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'kosh_items',
+      _items.map((e) => jsonEncode(e.toJson())).toList(),
+    );
+  }
+
+  Future<Directory> _vaultDir() async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}/kosh_encrypted');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  String _detectCategory(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'PDF';
+    if (lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp')) return 'Photos';
+    if (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov')) {
+      return 'Videos';
+    }
+    return 'Folders';
+  }
+
+  Future<void> _importFile() async {
+    final res = await FilePicker.platform.pickFiles(allowMultiple: false);
+    if (res == null || res.files.single.path == null) return;
+
+    final picked = res.files.single;
+    final srcFile = File(picked.path!);
+    final bytes = await srcFile.readAsBytes();
+
+    final iv = enc.IV.fromSecureRandom(16);
+    final encrypter = enc.Encrypter(enc.AES(_aesKey, mode: enc.AESMode.cbc));
+    final encrypted = encrypter.encryptBytes(bytes, iv: iv);
+
+    final dir = await _vaultDir();
+    final id = DateTime.now().millisecondsSinceEpoch.toString();
+    final outFile = File('${dir.path}/$id.kosh');
+    final combined = Uint8List.fromList(iv.bytes + encrypted.bytes);
+    await outFile.writeAsBytes(combined);
+
+    final item = VaultItem(
+      id: id,
+      name: picked.name,
+      category: _detectCategory(picked.name),
+      sizeBytes: bytes.length,
+      dateStr: DateFormat('dd MMM, hh:mm a').format(DateTime.now()),
+      encPath: outFile.path,
+    );
+
+    setState(() => _items.insert(0, item));
+    await _saveItems();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('"${item.name}" AES-256 এনক্রিপ্ট করে সেভ করা হয়েছে')),
+      );
+    }
+  }
+
+  Future<void> _createSecretNote() async {
+    final titleCtrl = TextEditingController();
+    final bodyCtrl = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF111827),
+        title: const Text('নতুন সিক্রেট নোট'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: titleCtrl,
+              decoration: const InputDecoration(hintText: 'নোটের শিরোনাম'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: bodyCtrl,
+              maxLines: 4,
+              decoration: const InputDecoration(hintText: 'গোপন তথ্য লিখুন...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('বাতিল')),
+          FilledButton(
+            onPressed: () async {
+              if (titleCtrl.text.trim().isEmpty) return;
+              final bytes = utf8.encode(bodyCtrl.text);
+              final iv = enc.IV.fromSecureRandom(16);
+              final encrypter = enc.Encrypter(enc.AES(_aesKey, mode: enc.AESMode.cbc));
+              final encrypted = encrypter.encryptBytes(bytes, iv: iv);
+
+              final dir = await _vaultDir();
+              final id = DateTime.now().millisecondsSinceEpoch.toString();
+              final outFile = File('${dir.path}/$id.kosh');
+              await outFile.writeAsBytes(Uint8List.fromList(iv.bytes + encrypted.bytes));
+
+              final item = VaultItem(
+                id: id,
+                name: '${titleCtrl.text.trim()}.note',
+                category: 'Notes',
+                sizeBytes: bytes.length,
+                dateStr: DateFormat('dd MMM, hh:mm a').format(DateTime.now()),
+                encPath: outFile.path,
+                noteContent: bodyCtrl.text,
+              );
+              setState(() => _items.insert(0, item));
+              await _saveItems();
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('সেভ করুন'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openDecrypted(VaultItem item) async {
+    try {
+      final raw = await File(item.encPath).readAsBytes();
+      final iv = enc.IV(Uint8List.fromList(raw.sublist(0, 16)));
+      final cipherBytes = Uint8List.fromList(raw.sublist(16));
+      final encrypter = enc.Encrypter(enc.AES(_aesKey, mode: enc.AESMode.cbc));
+      final decrypted = encrypter.decryptBytes(enc.Encrypted(cipherBytes), iv: iv);
+
+      if (item.category == 'Notes') {
+        final text = utf8.decode(decrypted);
+        if (!mounted) return;
+        showDialog(
+          context: context,
+          builder: (_) => AlertDialog(
+            backgroundColor: const Color(0xFF111827),
+            title: Text(item.name),
+            content: SingleChildScrollView(child: Text(text)),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('বন্ধ করুন')),
+            ],
+          ),
+        );
+        return;
+      }
+
+      final tempDir = await getTemporaryDirectory();
+      final tempFile = File('${tempDir.path}/${item.name}');
+      await tempFile.writeAsBytes(decrypted);
+      await OpenFilex.open(tempFile.path);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ফাইল ডিক্রিপ্ট করতে সমস্যা হয়েছে')),
+        );
+      }
+    }
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        title: Row(
+          children: const [
+            Icon(Icons.shield_rounded, color: Color(0xFF3B82F6)),
+            SizedBox(width: 10),
+            Text('Kosh Vault', style: TextStyle(fontWeight: FontWeight.w800)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.lock_outline),
+            tooltip: 'Lock Vault',
+            onPressed: () {
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute(builder: (_) => const LockScreen()),
+              );
+            },
+          ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _navIndex == 0
+              ? _buildVaultTab()
+              : _navIndex == 1
+                  ? _buildStorageTab()
+                  : _buildSecurityTab(),
+      floatingActionButton: _navIndex == 0
+          ? FloatingActionButton.extended(
+              onPressed: () {
+                showModalBottomSheet(
+                  context: context,
+                  backgroundColor: const Color(0xFF111827),
+                  builder: (_) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.upload_file, color: Color(0xFF3B82F6)),
+                          title: const Text('ফাইল / ছবি / PDF / ভিডিও ইমপোর্ট করুন'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            _importFile();
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.note_add, color: Color(0xFF06B6D4)),
+                          title: const Text('নতুন সিক্রেট নোট তৈরি করুন'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            _createSecretNote();
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.add),
+              label: const Text('Add to Vault'),
+            )
+          : null,
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF0D1322),
+        selectedIndex: _navIndex,
+        onDestinationSelected: (i) => setState(() => _navIndex = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.folder_special_outlined), selectedIcon: Icon(Icons.folder_special), label: 'Vault'),
+          NavigationDestination(icon: Icon(Icons.pie_chart_outline), selectedIcon: Icon(Icons.pie_chart), label: 'Storage'),
+          NavigationDestination(icon: Icon(Icons.security_outlined), selectedIcon: Icon(Icons.security), label: 'Security'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVaultTab() {
+    final showTrash = _selectedCategory == 'Trash';
+    final showFav = _selectedCategory == 'Favorites';
+
+    final filtered = _items.where((it) {
+      if (showTrash) return it.isTrashed;
+      if (it.isTrashed) return false;
+      if (showFav && !it.isFavorite) return false;
+      if (!showFav && _selectedCategory != 'All' && it.category != _selectedCategory) {
+        return false;
+      }
+      if (_searchQuery.isNotEmpty &&
+          !it.name.toLowerCase().contains(_searchQuery.toLowerCase())) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    final cats = ['All', 'PDF', 'Photos', 'Videos', 'Notes', 'Favorites', 'Trash'];
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: TextField(
+            onChanged: (v) => setState(() => _searchQuery = v),
+            decoration: InputDecoration(
+              hintText: 'ফাইল খুঁজুন...',
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              fillColor: const Color(0xFF111827),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 44,
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            scrollDirection: Axis.horizontal,
+            itemCount: cats.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, i) {
+              final c = cats[i];
+              final active = _selectedCategory == c;
+              return ChoiceChip(
+                label: Text(c),
+                selected: active,
+                onSelected: (_) => setState(() => _selectedCategory = c),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: filtered.isEmpty
+              ? const Center(
+                  child: Text('কোনো ফাইল নেই', style: TextStyle(color: Colors.white54)),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 90),
+                  itemCount: filtered.length,
+                  itemBuilder: (_, i) {
+                    final item = filtered[i];
+                    return Card(
+                      color: const Color(0xFF111827),
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        onTap: item.isTrashed ? null : () => _openDecrypted(item),
+                        leading: CircleAvatar(
+                          backgroundColor: const Color(0xFF1E293B),
+                          child: Icon(
+                            item.category == 'PDF'
+                                ? Icons.picture_as_pdf
+                                : item.category == 'Photos'
+                                    ? Icons.image
+                                    : item.category == 'Videos'
+                                        ? Icons.videocam
+                                        : Icons.description,
+                            color: const Color(0xFF38BDF8),
+                          ),
+                        ),
+                        title: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text('${item.category} • ${_formatSize(item.sizeBytes)} • ${item.dateStr}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!item.isTrashed)
+                              IconButton(
+                                icon: Icon(
+                                  item.isFavorite ? Icons.star : Icons.star_border,
+                                  color: item.isFavorite ? Colors.amber : Colors.white54,
+                                ),
+                                onPressed: () async {
+                                  setState(() => item.isFavorite = !item.isFavorite);
+                                  await _saveItems();
+                                },
+                              ),
+                            if (item.isTrashed)
+                              IconButton(
+                                icon: const Icon(Icons.restore, color: Colors.greenAccent),
+                                onPressed: () async {
+                                  setState(() => item.isTrashed = false);
+                                  await _saveItems();
+                                },
+                              ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                              onPressed: () async {
+                                if (item.isTrashed) {
+                                  try {
+                                    final f = File(item.encPath);
+                                    if (await f.exists()) await f.delete();
+                                  } catch (_) {}
+                                  setState(() => _items.removeWhere((x) => x.id == item.id));
+                                } else {
+                                  setState(() => item.isTrashed = true);
+                                }
+                                await _saveItems();
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStorageTab() {
+    final activeItems = _items.where((x) => !x.isTrashed).toList();
+    final totalBytes = activeItems.fold<int>(0, (sum, x) => sum + x.sizeBytes);
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          color: const Color(0xFF111827),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Encrypted Vault Storage', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Text(_formatSize(totalBytes), style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: Color(0xFF38BDF8))),
+                const SizedBox(height: 4),
+                Text('মোট সুরক্ষিত ফাইল: ${activeItems.length} টি', style: const TextStyle(color: Colors.white60)),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSecurityTab() {
+    final pinCtrl = TextEditingController();
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          color: const Color(0xFF111827),
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('PIN পরিবর্তন করুন', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: pinCtrl,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  obscureText: true,
+                  decoration: const InputDecoration(hintText: 'নতুন ৪-সংখ্যার PIN লিখুন'),
+                ),
+                const SizedBox(height: 8),
+                FilledButton(
+                  onPressed: () async {
+                    if (pinCtrl.text.length == 4) {
+                      final prefs = await SharedPreferences.getInstance();
+                      await prefs.setString('kosh_pin', pinCtrl.text);
+                      if (mounted) {
+                        pinCtrl.clear();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('নতুন PIN সেভ হয়েছে')),
+                        );
+                      }
+                    }
+                  },
+                  child: const Text('PIN সেভ করুন'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
